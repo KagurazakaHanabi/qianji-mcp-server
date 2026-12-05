@@ -1,0 +1,10 @@
+{
+  "ec": 200,
+  "em": "",
+  "data": {
+    "list": [
+      { "id": 3000, "name": "支付宝", "type": 1, "status": 0, "money": 1234.56, "currency": "CNY" },
+      { "id": 3001, "name": "招商银行", "type": 2, "status": 0, "money": 50000, "currency": "JPY" }
+    ]
+  }
+}

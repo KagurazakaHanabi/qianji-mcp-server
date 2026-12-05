@@ -1,0 +1,33 @@
+{
+  "name": "qianji-mcp-server",
+  "version": "0.4.0",
+  "license": "MIT",
+  "private": true,
+  "description": "MCP server for Qianji (钱迹) built on its private HTTP API",
+  "type": "module",
+  "engines": {
+    "node": ">=22.9.0"
+  },
+  "bin": {
+    "qianji-mcp-server": "dist/index.js"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.test.json && node scripts/run-tests.mjs",
+    "build": "npm run typecheck && tsc -p tsconfig.build.json",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts",
+    "probe": "npm run build --silent && node dist/cli/probe.js",
+    "verify:live": "npm run build --silent && node --env-file-if-exists=.env dist/cli/verify-live.js",
+    "verify:m1": "npm run build --silent && node --env-file-if-exists=.env scripts/m1-selftest.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.20.2",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^24.7.0",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3"
+  }
+}

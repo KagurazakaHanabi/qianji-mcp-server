@@ -1,0 +1,8 @@
+{
+  "separator": "　",
+  "itemSeparator": "／",
+  "aliases": {
+    "ExampleSuper 中央店": "示例超市",
+    "SampleBurger 駅前店": "汉堡店"
+  }
+}

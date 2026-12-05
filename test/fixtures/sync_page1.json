@@ -1,0 +1,43 @@
+{
+  "ec": 200,
+  "em": "",
+  "data": {
+    "bookid": -1,
+    "changes": [
+      {
+        "id": 1730000000000000001,
+        "userid": 10000001,
+        "bookid": -1,
+        "type": 0,
+        "money": 25.5,
+        "cateid": 1001,
+        "assetid": 3000,
+        "time": 1761900000,
+        "createtime": 1761900000,
+        "updatetime": 1761900000,
+        "remark": "午饭",
+        "status": 1
+      },
+      {
+        "id": 1730000000000000002,
+        "userid": 10000001,
+        "bookid": -1,
+        "type": 1,
+        "money": 12000,
+        "cateid": 2000,
+        "assetid": 3001,
+        "time": 1761903600,
+        "createtime": 1761903600,
+        "updatetime": 1761903600,
+        "remark": "工资",
+        "status": 1
+      },
+      { "id": 1100, "name": "交通", "type": 0 }
+    ],
+    "deletes": [],
+    "hasmore": 1,
+    "pageoffset": "1730000000_abc",
+    "pagesign": "sig_page_2",
+    "lasttimes": { "-1": 1761903600 }
+  }
+}

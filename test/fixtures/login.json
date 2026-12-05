@@ -1,0 +1,12 @@
+{
+  "ec": 200,
+  "em": "",
+  "data": {
+    "token": "utoken_fixture_0001",
+    "user": { "id": 10000001, "name": "测试用户", "viptype": 1, "vipend": 0 },
+    "books": [
+      { "bookid": -1, "name": "日常账本", "type": 0 },
+      { "bookid": 880001, "name": "旅行账本", "type": 0 }
+    ]
+  }
+}

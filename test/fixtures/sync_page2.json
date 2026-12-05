@@ -1,0 +1,28 @@
+{
+  "ec": 200,
+  "em": "",
+  "data": {
+    "bookid": -1,
+    "changes": [
+      {
+        "id": 1730000000000000003,
+        "userid": 10000001,
+        "bookid": -1,
+        "type": 0,
+        "money": 88.8,
+        "cateid": 1000,
+        "assetid": 3000,
+        "time": 1762000000,
+        "createtime": 1762000000,
+        "updatetime": 1762000000,
+        "remark": "晚餐",
+        "status": 1
+      }
+    ],
+    "deletes": [1730000000000000002],
+    "hasmore": 0,
+    "pageoffset": "",
+    "pagesign": "",
+    "lasttimes": { "-1": 1762000000 }
+  }
+}

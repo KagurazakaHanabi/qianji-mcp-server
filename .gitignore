@@ -1,0 +1,31 @@
+# 依赖与构建产物
+node_modules/
+dist/
+.build/
+coverage/
+
+# 本地数据（账单镜像、用户配置、日志）
+data/
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+
+# 临时文件与调研资料（不属于 MCP 本体的文件都在这里）
+.tmp/
+
+# 逆向笔记、抓包脚本与抓包产物（仅本地留存，不入库）
+reverse/
+_refs/
+*.saz
+
+# 凭证
+.env
+.env.*
+!.env.example
+
+# 系统 / 编辑器
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
