@@ -16,7 +16,7 @@ import type { Config } from "../config.js";
 import { convertAmount, roundToMinor, type CurrencyRates } from "../core/currency.js";
 import { DEFAULT_REMARK_STYLE, formatRemark, type RemarkStyle } from "../core/remark-style.js";
 import { QianjiError, toQianjiError } from "../core/errors.js";
-import { BILL_STATUS, BILL_TYPE, BOOK_DEFAULT } from "../core/protocol.js";
+import { BILL_STATUS, BILL_TYPE, BOOK_DEFAULT, isCreditAccount } from "../core/protocol.js";
 import { printedCents, receiptTotalCents, supportedCurrency, type ReceiptSource, type StoredReceipt } from "../core/receipt.js";
 import { formatOccurredAt } from "../core/localtime.js";
 import type { Asset, BillSummary, Category, SyncResult, WriteKind, WriteReceipt, WriteStatus } from "../core/types.js";
@@ -65,14 +65,13 @@ export interface AddTransferInput {
   amount: number | string;
   fromAccount: string;
   toAccount: string;
-  /** 转入金额；不传则按汇率算。 */
+  /** 实际到账金额，跨币种必填。 */
   targetAmount?: number | string;
   remark?: string;
   time?: number;
   bookId?: string;
   requestId?: string;
-  /** true → type=3（不计入收支），默认 type=2。 */
-  notCounted?: boolean;
+  type?: "transfer" | "credit_repayment";
 }
 
 export interface UpdateBillInput {
@@ -210,7 +209,9 @@ export class QianjiWriteService {
   async addTransfer(input: AddTransferInput): Promise<WriteReceipt> {
     const requestId = this.requestId(input.requestId);
     const kind: WriteKind = "add_transfer";
-    const inputHash = requestFingerprint(input);
+    const { type = "transfer", ...fields } = input;
+    const repayment = type === "credit_repayment";
+    const inputHash = requestFingerprint({ ...fields, type });
     const replay = this.replay(requestId, "add_transfer", inputHash);
     if (replay) return replay;
 
@@ -218,6 +219,9 @@ export class QianjiWriteService {
     const book = this.resolveBook(input.bookId);
     const from = this.resolveAccount(input.fromAccount);
     const to = this.resolveAccount(input.toAccount);
+    if (repayment && isCreditAccount(to.type) !== true) {
+      throw this.invalid("信用还款的转入账户必须已确认为信用账户，请用 qianji_search_accounts 核对 isCreditAccount。");
+    }
     if (from.id === to.id) {
       throw this.invalid("转出和转入是同一个账户", "换一个目标账户。");
     }
@@ -240,7 +244,7 @@ export class QianjiWriteService {
       id: billId,
       userId: await this.userId(),
       bookId: book.id,
-      type: input.notCounted ? BILL_TYPE.NOT_COUNTED : BILL_TYPE.TRANSFER,
+      type: repayment ? BILL_TYPE.CREDIT_REPAYMENT : BILL_TYPE.TRANSFER,
       money,
       cateId: -1,
       assetId: -1,
@@ -257,7 +261,8 @@ export class QianjiWriteService {
     return this.push({
       requestId,
       kind, inputHash,
-      summary: { amount: money, currency: fromCur, accountId: String(from.id), account: from.name,
+      summary: { type, fromAccountId: String(from.id), fromAccount: from.name, toAccountId: String(to.id),
+        amount: money, currency: fromCur, accountId: String(from.id), account: from.name,
         toAccount: to.name, toAmount: target, toCurrency: toCur, occurredAt: formatOccurredAt(draft.time), remark: draft.remark },
       billId,
       bill: buildBillObject(draft),
@@ -359,11 +364,34 @@ export class QianjiWriteService {
     await this.catalogs.ensureSynced();
     const row = this.mirror.getBill(billId);
     if (!row || row.status !== BILL_STATUS.NORMAL) throw this.notFound("本地镜像中没有这笔有效账单，请先同步核对 billId。");
+    const isTransfer = row.type === BILL_TYPE.TRANSFER || row.type === BILL_TYPE.CREDIT_REPAYMENT;
+    const parsedToAmount = row.toAmount === undefined ? undefined : Number(row.toAmount);
+    const summary: BillSummary = isTransfer
+      ? {
+          type: row.type === BILL_TYPE.CREDIT_REPAYMENT ? "credit_repayment" : "transfer",
+          amount: row.moneyCents / 100,
+          currency: row.currency,
+          ...(row.fromAccountId ? { fromAccountId: row.fromAccountId, accountId: row.fromAccountId } : {}),
+          ...(row.fromAccount ? { fromAccount: row.fromAccount, account: row.fromAccount } : {}),
+          ...(row.toAccountId ? { toAccountId: row.toAccountId } : {}),
+          ...(row.toAccount ? { toAccount: row.toAccount } : {}),
+          ...(parsedToAmount !== undefined && Number.isFinite(parsedToAmount) ? { toAmount: parsedToAmount } : {}),
+          ...(row.toCurrency ? { toCurrency: row.toCurrency } : {}),
+          occurredAt: formatOccurredAt(row.time),
+          remark: row.remark,
+        }
+      : {
+          amount: row.moneyCents / 100,
+          currency: row.currency,
+          account: row.assetName,
+          category: row.cateName,
+          occurredAt: formatOccurredAt(row.time),
+          remark: row.remark,
+        };
     return this.push({
       requestId,
       kind: "delete_bill", inputHash,
-      summary: { amount: row.moneyCents / 100, currency: row.currency, account: row.assetName,
-        category: row.cateName, occurredAt: formatOccurredAt(row.time), remark: row.remark },
+      summary,
       billId,
       del: true,
     });

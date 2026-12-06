@@ -84,13 +84,13 @@ printf '%s' '你的密码' | md5sum
 | 目录搜索 | `qianji_search_accounts` | 搜索账户，返回 `accountId`、币种与可用余额（默认隐藏归档账户） |
 | 记账写入 | `qianji_record_receipt` | 从消费小票记一笔支出，保存票面总额、币种与明细（支持跨币种待结算） |
 | 记账写入 | `qianji_create_bill` | 手工记一笔收入或支出，金额为账户原币十进制字符串 |
-| 记账写入 | `qianji_create_transfer` | 记录两账户间转账，跨币种时转出/到账金额均必填 |
+| 记账写入 | `qianji_create_transfer` | 默认 `type="transfer"` 记普通转账；`type="credit_repayment"` 记信用还款，仅限转入信用账户。跨币种时转出和实际到账金额均必填。 |
 | 记账写入 | `qianji_update_bill` | 按 `{ billId, changes }` 局部修改已有收支账单 |
 | 记账写入 | `qianji_delete_bill` | 删除已核对的账单并返回删除前摘要 |
 | 回执查询 | `qianji_get_write` | 按 `requestId` 查询单笔写入或待结算小票（`unknown` 时触发回读核对） |
 | 回执查询 | `qianji_list_writes` | 列出近期写入回执与本地待结算小票 |
-| 账单与统计 | `qianji_list_bills` | 按日期、账本、币种、分类或关键词查询账单（附带本地留存的 `originalReceipt`） |
-| 账单与统计 | `qianji_get_stats` | 按币种分组统计；默认按账户实扣（`account`），可选按票面原币（`receipt`）及参考估值 |
+| 账单与统计 | `qianji_list_bills` | 按日期、账本、账户、币种、分类或关键词查询账单。用 `accountId` 查任一端的转账与还款，两端账户随结果返回。 |
+| 账单与统计 | `qianji_get_stats` | 按币种分组统计，支持按账本、`accountId`、币种筛选；默认按账户实扣（`account`），可选按票面原币（`receipt`）及参考估值 |
 | 状态与维护 | `qianji_status` | 离线查看本地镜像规模、同步进度、目录就绪状态与账务时区 |
 | 状态与维护 | `qianji_probe`（仅 `full`） | 检查上游协议可达性，可选验证账号登录 |
 | 状态与维护 | `qianji_sync`（仅 `full`） | 手动触发增量或全量同步（慢任务自动转后台） |
@@ -124,6 +124,7 @@ printf '%s' '你的密码' | md5sum
 - **跨币种小票（已出账）**：例如用人民币卡支付日元小票，补充银行实际扣款 `chargedAmount: "39.12"` 即可——钱迹记录 39.12 CNY 支出，本地同步保留原始 816 JPY 票面。
 - **跨币种小票（未出账）**：省略 `chargedAmount` 时会返回 `status: "awaiting_settlement"`，只把票面存在本地，不推送账单。等银行出账后，用**同一个 `requestId`** 补上 `chargedAmount` 再次调用即可入账。
 - **多口径统计**：`qianji_get_stats` 默认按账户实扣币种分别汇总；传 `basis: "receipt"` 可按本地留存的原始票面币种与消费时间统计；传 `includeBaseEstimate: true` 可额外附带本位币参考估值（含报价时间与未折算笔数）。
+- **转账与还款**：`types: ["transfer", "credit_repayment"]` 查两类流水。`amount/currency` 始终是转出端金额与币种，`toAmount` 仅在记录有实际到账值时返回。创建信用还款传 `type: "credit_repayment"`，并用 `qianji_search_accounts` 的 `isCreditAccount` 核对转入账户。普通转账、还款及其他非收支流水均排除在收支金额与 `category`/`asset`/`day`/`month` 分桶之外（仅在 `dimension: "type"` 展示），按转出币种各计一次。总计与分币种结果中的 `excludedByType` 分别给出 `transfer`、`creditRepayment`、`other`，三项之和等于 `excludedCount`。
 
 ### 备注风格自定义（热更新）
 

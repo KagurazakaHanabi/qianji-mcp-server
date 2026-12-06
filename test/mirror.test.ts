@@ -149,11 +149,19 @@ describe("Mirror 统计聚合", () => {
     assert.equal(lunch.count, 2);
   });
 
-  it("转账/退款等不进收支合计，但计入 excludedCount", () => {
+  it("转账/退款等不进收支合计，但计入 excludedCount，且仅在 type 维度出桶", () => {
     mirror.upsertBills([bill("01", 1761900000, 5000, 0), bill("02", 1761900001, 8000, 2), bill("03", 1761900002, 300, 20)]);
     const stat = mirror.aggregate("type", {});
     assert.equal(stat.expenseCents, 5000);
     assert.equal(stat.excludedCount, 2);
+    assert.deepEqual(stat.excludedByType, { transfer: 1, creditRepayment: 0, other: 1 });
+    assert.equal(stat.buckets.length, 3);
+    for (const dim of ["category", "asset", "day", "month"] as const) {
+      const s = mirror.aggregate(dim, {});
+      assert.equal(s.excludedCount, 2);
+      assert.equal(s.buckets.length, 1);
+      assert.equal(s.buckets[0]?.kind, "expense");
+    }
   });
 
   it("时间范围过滤生效", () => {
@@ -185,7 +193,7 @@ describe("Mirror 多币种统计", () => {
     assert.equal(onlyJpy.buckets[0]?.currency, "JPY");
   });
 
-  // 回归测试：转账/不计入账单没有 assetid，
+  // 回归测试：转账/信用还款账单没有 assetid，
   // 但 fromid/targetid 指向账户，币种应取转出账户的原币，而不是记成「未标注」。
   it("转账没有 assetid 时，用转出账户的币种", () => {
     mirror.upsertAssets([
@@ -206,6 +214,37 @@ describe("Mirror 多币种统计", () => {
     assert.deepEqual(Object.keys(agg.totalsByCurrency).sort(), ["CNY", "JPY"]);
     assert.equal(agg.totalsByCurrency["CNY"]?.excludedCount, 1);
     assert.equal(agg.totalsByCurrency["JPY"]?.excludedCount, 1);
+  });
+  it("历史还款沿用快照，缺名取目录，转出账户缺失时不误用转入币种", () => {
+    const from = "9007199254740993123";
+    mirror.upsertAssets([{ id: 3010, bookId: "-1", name: "新名称", type: 1, raw: { currency: "JPY" } }]);
+    const row = { ...bill("12", 1100, 400000, 3), assetId: -1,
+      raw: { fromid: from, targetid: 3010, fromact: "已删除账户", targetact: "原名称" } };
+    mirror.upsertBills([row]);
+    const old = mirror.getBill(row.id)!;
+    assert.equal(old.fromAccountId, from);
+    assert.equal(old.fromAccount, "已删除账户");
+    assert.equal(old.toAccount, "原名称");
+    assert.equal(old.currency, "未标注");
+    assert.equal(old.toCurrency, "JPY");
+    assert.equal(old.toAmount, undefined);
+    assert.equal(mirror.listBills({ limit: 2, assetId: from }).rows.length, 1);
+    mirror.upsertBills([{ ...row, raw: { ...row.raw, targetact: "" } }]);
+    assert.equal(mirror.getBill(row.id)?.toAccount, "新名称");
+  });
+
+  it("空字符串币种与非法转账 ID 归一化为缺失而非透传脏值", () => {
+    mirror.upsertAssets([{ id: 3011, bookId: "-1", name: "无币种账户", type: 1, raw: { currency: "" } }]);
+    mirror.upsertBills([
+      { ...bill("13", 1200, 1000, 0), assetId: 3011, raw: { money: 10, assetid: 3011 } },
+      { ...bill("14", 1201, 2000, 2), assetId: -1, raw: { fromid: "", targetid: 3011, extra: { curr: { tv: "" } } } },
+    ]);
+    assert.equal(mirror.getBill("1730000000000000013")?.currency, "未标注");
+    const dirtyTransfer = mirror.getBill("1730000000000000014")!;
+    assert.equal(dirtyTransfer.fromAccountId, undefined);
+    assert.equal(dirtyTransfer.toAccountId, "3011");
+    assert.equal(dirtyTransfer.toCurrency, undefined);
+    assert.equal(dirtyTransfer.toAmount, undefined);
   });
 });
 

@@ -25,6 +25,14 @@ export interface Asset {
   id: number;
   bookId: string;
   name: string;
+  /**
+   * 资产大类（上游 assets.raw.type；与钱迹 App「添加资产」页面的分组一一对应）：
+   * 1 = 资金账户、2 = 信用账户（含无卡信用账户）、3 = 充值账户、4 = 投资理财、5 = 社会保障账户。
+   *
+   * 判断账户能否接收信用还款使用资产大类。
+   * 只看 `type`，不要用 `stype`：stype 是小类，含义未确认（样本里出现过 1x / 21 / 32 / 300 / 41），
+   * 不要按 stype 做业务判断，也不要给它编含义。
+   */
   type?: number;
   /** 余额（分）。上游字段含义未完全确认，M0 只透传不解释。 */
   balanceCents?: number;
@@ -128,6 +136,10 @@ export type WriteKind = "record_receipt" | "add_bill" | "add_transfer" | "update
 export type WriteStatus = "applied" | "already_applied" | "unknown" | "failed";
 
 export interface BillSummary {
+  type?: "transfer" | "credit_repayment";
+  fromAccountId?: string;
+  fromAccount?: string;
+  toAccountId?: string;
   amount: number;
   currency: string;
   occurredAt: string;

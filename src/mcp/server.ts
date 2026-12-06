@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import { calendarDateFormatter, formatLocal, formatOccurredAt, parseLocalTime, timeZoneName } from "../core/localtime.js";
-import { BILL_TYPE } from "../core/protocol.js";
+import { BILL_TYPE, isCreditAccount } from "../core/protocol.js";
 import type { Category, WriteReceipt } from "../core/types.js";
 import { QianjiError, toQianjiError } from "../core/errors.js";
 import type { StoredReceipt } from "../core/receipt.js";
@@ -23,6 +23,7 @@ function object<S extends z.ZodRawShape>(shape: S) {
         time: "occurredAt",
         note: "remark（小票使用 merchant/items）",
         assetName: "accountId",
+        assetId: "accountId",
         cateName: "categoryId",
         account: "accountId",
         category: "categoryId",
@@ -123,13 +124,24 @@ const billTypes = {
   expense: BILL_TYPE.EXPENSE,
   income: BILL_TYPE.INCOME,
   transfer: BILL_TYPE.TRANSFER,
-  not_counted: BILL_TYPE.NOT_COUNTED,
+  credit_repayment: BILL_TYPE.CREDIT_REPAYMENT,
   reimburse_expense: BILL_TYPE.REIMBURSE_EXPENSE,
   debt_interest_in: BILL_TYPE.DEBT_INTEREST_IN,
   loan_interest_out: BILL_TYPE.LOAN_INTEREST_OUT,
   refund: BILL_TYPE.REFUND,
 };
 const typeNames = new Map<number, string>(Object.entries(billTypes).map(([name, code]) => [code, name]));
+const typeLabels: Record<string, string> = {
+  expense: "支出",
+  income: "收入",
+  transfer: "普通转账",
+  credit_repayment: "信用还款",
+  reimburse_expense: "报销支出",
+  debt_interest_in: "借出利息",
+  loan_interest_out: "借入利息",
+  refund: "退款",
+  other: "其他",
+};
 const zBillType = z.enum(Object.keys(billTypes) as [keyof typeof billTypes, ...(keyof typeof billTypes)[]]);
 
 function invalid(message: string): QianjiError {
@@ -200,6 +212,8 @@ const sourceShape = {
 };
 const sourceSchema = object(sourceShape);
 const billSchema = z.object({
+  type: z.enum(["transfer", "credit_repayment"]).optional(),
+  fromAccountId: id.optional(), fromAccount: z.string().optional(), toAccountId: id.optional(),
   amount: z.string(),
   currency: z.string(),
   occurredAt: z.string(),
@@ -236,9 +250,10 @@ function presentWrite(r: WriteReceipt, mirror: Mirror) {
     amount: String(r.bill.amount),
     ...(r.bill.toAmount === undefined ? {} : { toAmount: String(r.bill.toAmount) })
   };
-  const action = { add_bill: "已记账", record_receipt: "已记支出", update_bill: "已修改", add_transfer: "已转账", delete_bill: "已删除" }[r.kind];
+  const action = { add_bill: "已记账", record_receipt: "已记支出", update_bill: "已修改", add_transfer: bill?.type === "credit_repayment" ? "已还款" : "已转账", delete_bill: "已删除" }[r.kind];
+  const toPart = bill?.toAccount && ["转入", bill.toAccount, bill.toAmount, bill.toCurrency].filter(Boolean).join(" ");
   const summary = [status === "applied" ? action : status === "unknown" ? "写入待核对" : "写入失败",
-  bill && `${bill.amount} ${bill.currency}`, bill?.occurredAt, bill?.account, bill?.category, bill?.toAccount && `转入 ${bill.toAccount} ${bill.toAmount} ${bill.toCurrency}`, bill?.remark].filter(Boolean).join(" · ");
+  bill && `${bill.amount} ${bill.currency}`, bill?.occurredAt, bill?.account, bill?.category, toPart, bill?.remark].filter(Boolean).join(" · ");
   const nextCall = status === "unknown" ? { name: "qianji_get_write", arguments: { requestId: r.requestId } } :
     r.verified && (!r.verified.found || r.verified.mismatches.length) ? { name: "qianji_sync", arguments: {} } : undefined;
   return {
@@ -286,6 +301,12 @@ const listBillSchema = z.object({
   categoryId: id.optional(),
   account: z.string().optional(),
   category: z.string().optional(),
+  fromAccountId: id.optional(),
+  fromAccount: z.string().optional(),
+  toAccountId: id.optional(),
+  toAccount: z.string().optional(),
+  toCurrency: z.string().optional(),
+  toAmount: z.string().optional(),
   originalReceipt: sourceSchema.optional()
 });
 
@@ -343,7 +364,7 @@ export function createServer({ service, writeService, mirror, toolProfile = "ful
     requestId: resolveWriteKey(e._meta, a.requestId)
   }))));
   server.registerTool("qianji_create_transfer", {
-    description: "记录两个账户间的实际转账。跨币种须填写实际到账金额，转账单独统计。",
+    description: "记录普通转账或信用还款。跨币种须填写实际到账金额，两类均排除在收支金额之外。",
     inputSchema: object({
       requestId: writeRequestId,
       fromAccountId: id,
@@ -353,7 +374,7 @@ export function createServer({ service, writeService, mirror, toolProfile = "ful
       bookId: bookId.optional(),
       occurredAt: clock.optional(),
       remark: z.string().optional(),
-      notCounted: z.boolean().optional()
+      type: z.enum(["transfer", "credit_repayment"]).default("transfer").describe("transfer 普通转账；credit_repayment 信用还款，仅可转入 isCreditAccount=true 的账户。")
     }),
     outputSchema: writeShape,
     annotations: WRITE,
@@ -365,7 +386,7 @@ export function createServer({ service, writeService, mirror, toolProfile = "ful
     bookId: a.bookId,
     time: a.occurredAt ? parseClock(a.occurredAt) : undefined,
     remark: a.remark,
-    notCounted: a.notCounted,
+    type: a.type,
     requestId: resolveWriteKey(e._meta, a.requestId)
   }))));
   server.registerTool("qianji_update_bill", {
@@ -460,6 +481,7 @@ export function createServer({ service, writeService, mirror, toolProfile = "ful
         name: z.string(),
         currency: z.string(),
         archived: z.boolean(),
+        isCreditAccount: z.boolean().nullable().describe("true 表示信用账户，可接收信用还款；null 表示上游未提供账户类型。"),
         balance: z.string().optional()
       }))
     },
@@ -471,16 +493,18 @@ export function createServer({ service, writeService, mirror, toolProfile = "ful
         name: x.name,
         currency: x.raw?.currency || "未标注",
         archived: !!x.raw?._archived,
+        isCreditAccount: isCreditAccount(x.type),
         balance: x.balanceCents === undefined ? undefined : String(x.balanceCents / 100)
       }))
   })));
   server.registerTool("qianji_list_bills", {
-    description: "按日期、账户币种、分类 ID 或关键词查询账单。amount 为实扣或实收，originalReceipt 保留票面。",
+    description: "按日期、账本、账户、币种、分类、类型或关键词查询账单。普通转账与信用还款返回转出和转入账户；amount/currency 始终按转出端，toAmount 为已知的实际到账金额。",
     inputSchema: object({
       ...dateRange,
       bookId: bookId.optional(),
       categoryId: id.optional(),
-      types: z.array(zBillType).optional(),
+      accountId: id.optional().describe("收支匹配记账账户；转账与信用还款匹配任一端，每笔只返回一次。"),
+      types: z.array(zBillType).optional().describe("transfer 仅普通转账；credit_repayment 仅信用还款（转账子类型）；查两类流水时同时传两项。"),
       keyword: z.string().optional(),
       currency: z.string().optional(),
       limit: z.number().int().min(1).max(200).default(50),
@@ -499,6 +523,7 @@ export function createServer({ service, writeService, mirror, toolProfile = "ful
     const page = await service.listBills({
       bookId: a.bookId,
       categoryId: a.categoryId,
+      assetId: a.accountId,
       fromTime: range.fromTime,
       toTime: range.toTime,
       keyword: a.keyword,
@@ -522,6 +547,9 @@ export function createServer({ service, writeService, mirror, toolProfile = "ful
         account: b.assetName,
         category: b.cateName,
         accountId: b.assetId < 0 ? undefined : String(b.assetId),
+        fromAccountId: b.fromAccountId, fromAccount: b.fromAccount,
+        toAccountId: b.toAccountId, toAccount: b.toAccount,
+        toCurrency: b.toCurrency, toAmount: b.toAmount,
         categoryId: b.cateId < 0 ? undefined : String(b.cateId),
         originalReceipt: mirror.originalReceipt(b.id)
       }))
@@ -529,11 +557,13 @@ export function createServer({ service, writeService, mirror, toolProfile = "ful
   }));
   const dimension = z.enum(["category", "day", "month", "asset", "type"]);
   const basis = z.enum(["account", "receipt"]);
+  const excludedByType = z.object({ transfer: z.number(), creditRepayment: z.number(), other: z.number() });
   server.registerTool("qianji_get_stats", {
-    description: "账户收支用 account；旅行消费原币用 receipt（仅本地有票面且已入账的账单）。按币种分别合计，可另取参考估值。",
+    description: "basis=\"account\" 按原币统计收支，支持按 bookId、accountId、currency 筛选。普通转账、信用还款及其他非收支流水计入 excludedCount 和 excludedByType，仅在 dimension=\"type\" 的 buckets 中展示（category/asset/day/month 分桶仅含收支）。basis=\"receipt\" 仅统计已入账的本地小票。",
     inputSchema: object({
       ...dateRange,
       bookId: bookId.optional(),
+      accountId: id.optional().describe("按账户筛选；收支匹配记账账户，转账与信用还款匹配任一端并计入排除计数。"),
       currency: z.string().optional(),
       dimension: dimension.default("category"),
       basis: basis.default("account"),
@@ -544,9 +574,10 @@ export function createServer({ service, writeService, mirror, toolProfile = "ful
       dimension,
       count: z.number(),
       excludedCount: z.number(),
+      excludedByType,
       range: z.string(),
       timeZone: z.string(),
-      totalsByCurrency: z.record(z.object({ expense: z.string(), income: z.string(), count: z.number(), excludedCount: z.number() })),
+      totalsByCurrency: z.record(z.object({ expense: z.string(), income: z.string(), count: z.number(), excludedCount: z.number(), excludedByType })),
       buckets: z.array(z.object({
         key: z.string(),
         label: z.string(),
@@ -570,6 +601,7 @@ export function createServer({ service, writeService, mirror, toolProfile = "ful
       dimension: a.dimension,
       basis: a.basis,
       bookId: a.bookId,
+      accountId: a.accountId,
       currency: a.currency,
       fromTime: range.fromTime,
       toTime: range.toTime
@@ -579,17 +611,18 @@ export function createServer({ service, writeService, mirror, toolProfile = "ful
       dimension: a.dimension,
       count: stats.count,
       excludedCount: stats.excludedCount,
+      excludedByType: stats.excludedByType,
       range: range.text,
       timeZone: timeZoneName(),
       totalsByCurrency: Object.fromEntries(Object.entries(stats.totalsByCurrency).map(([cur, t]) => [cur, {
         expense: String(t.expenseCents / 100),
         income: String(t.incomeCents / 100),
         count: t.count,
-        excludedCount: t.excludedCount
+        excludedCount: t.excludedCount, excludedByType: t.excludedByType
       }])),
       buckets: stats.buckets.map(({ totalCents, ...b }) => {
         const key = a.dimension === "type" ? typeNames.get(Number(b.key)) ?? "other" : b.key;
-        return { ...b, key, label: a.dimension === "type" ? key : b.label, amount: String(totalCents / 100) };
+        return { ...b, key, label: a.dimension === "type" ? typeLabels[key] ?? "其他" : b.label, amount: String(totalCents / 100) };
       }),
       baseEstimate: a.includeBaseEstimate ? await service.estimateBase(stats.totalsByCurrency) : undefined
     });

@@ -63,7 +63,11 @@ src/
 ### 3.2 金额与币种口径
 - 上游 `money` 字段是**账户原币**金额，不是全局本位币；SQLite 统一以 `money_cents = Math.round(money * 100)` 存储。
 - 多币种统计严禁直接跨币种相加，必须通过 `totalsByCurrency` 分币种输出；账单币种按 `src/mirror.ts` 的 `CURRENCY_EXPR` 推导：
-  `extra.curr.ss` → `assetid` 账户币种 → `fromid` 转出账户币种 → `targetid` 转入账户币种 → `'未标注'`。
+  - 普通收支/其他：`extra.curr.ss` → `assetid` 账户币种 → `fromid` / `targetid` 账户币种 → `'未标注'`；
+  - 普通转账（`BILL_TYPE.TRANSFER = 2`）与信用还款（`BILL_TYPE.CREDIT_REPAYMENT = 3`）：`extra.curr.ss` → `fromid` 转出账户币种 → `'未标注'`（**严禁**在转出账户缺失时回退到 `targetid` 币种，避免错标转出金额）。
+- **信用账户判定与转账/还款口径**：
+  - 账户是否为信用账户仅以资产大类 `assets.type === 2`（`isCreditAccount()`）判定，禁止使用含义未确认的 `stype`；`qianji_create_transfer` 的 `type: "credit_repayment"` 仅允许转入 `isCreditAccount === true` 的账户。
+  - 普通转账、信用还款及其他非收支流水均不计入收支金额，且仅在 `dimension: "type"` 中输出分桶（`category`/`asset`/`day`/`month` 分桶仅含 `expense` / `income`）；被排除笔数通过总计与分币种的 `excludedByType`（`transfer` / `creditRepayment` / `other`）分别统计，三项之和等于 `excludedCount`。
 - **币种白名单**：当前写入（收支/小票/转账/修改）及 `includeBaseEstimate` 本位币估值在 `src/core/receipt.ts`（`supportedCurrency`）和 `src/mcp/server.ts` 中显式限定为 `JPY`（0 位小数）和 `CNY`（2 位小数）。若未来扩展更多币种，需同步审查 `money_cents` 的 `×100` 精度假设（如 3 位小数币种）及 `printedCents()` / `MINOR_UNITS`。
 - 跨币种普通账单的 `extra.curr` 由本服务按汇率表（`currency/listv2`，兑 CNY 基准）计算后提交，按目标币种最小单位取整；跨币种转账的 `bs/bv` 使用转出币种本身（非本位币），与官方客户端行为一致。
 
@@ -111,7 +115,7 @@ QIANJI_VERIFY_LIVE=1 npm run verify:m1     # 真账号写路径自测（先完�
 ```
 
 ### 测试架构与重要注意事项
-- **全离线测试**：11 个测试文件（142 个用例）通过 `test/fixtures/*.json`、`test/support/fixture-port.ts`（`FixturePort`）和 MCP `InMemoryTransport` 覆盖全链路，禁止在单测中发起真实外网请求。
+- **全离线测试**：11 个测试文件（148 个用例）通过 `test/fixtures/*.json`、`test/support/fixture-port.ts`（`FixturePort`）和 MCP `InMemoryTransport` 覆盖全链路，禁止在单测中发起真实外网请求。
 - **进程内运行器**：`npm test` 通过 `scripts/run-tests.mjs` 在**同一 Node 进程**内按顺序 `import()` 编译后的 `.build/test/*.test.js`（避免受限 Windows 沙箱中 `node --test` 派生子进程触发 `spawn EPERM`）。
 - **编写新测试的强制规则**：因为所有测试文件共享同一进程，**每个测试文件的 `beforeEach` / `afterEach` 必须包裹在 `describe(...)` 块内**，严禁写顶层钩子，否则会污染其他测试文件；修改 `process.env`（如 `TZ`、`QIANJI_TZ`、`QIANJI_*`）或 `globalThis.fetch` 后必须在 `afterEach`/`finally` 中还原。
 

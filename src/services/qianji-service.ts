@@ -568,12 +568,14 @@ export class QianjiService {
     fromTime?: number;
     toTime?: number;
     bookId?: string;
+    accountId?: string;
     currency?: string;
   }): Promise<StatResult & { dimension: StatDimension; range: { from?: number; to?: number } }> {
     await this.ensureSynced();
     const result = this.mirror.aggregate(q.dimension, {
       basis: q.basis,
       ...(q.bookId === undefined ? {} : { bookId: q.bookId }),
+      ...(q.accountId === undefined ? {} : { assetId: q.accountId }),
       ...(q.currency === undefined ? {} : { currency: q.currency }),
       ...(q.fromTime === undefined ? {} : { fromTime: q.fromTime }),
       ...(q.toTime === undefined ? {} : { toTime: q.toTime }),

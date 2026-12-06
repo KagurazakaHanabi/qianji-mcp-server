@@ -14,6 +14,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { calendarDateFormatter } from "./core/localtime.js";
+import { BILL_TYPE } from "./core/protocol.js";
 import type { ReceiptSource, StoredReceipt } from "./core/receipt.js";
 import { nextBillId } from "./write/payload.js";
 import { QianjiError } from "./core/errors.js";
@@ -25,6 +26,12 @@ export interface BillRow extends Bill {
   cateName?: string;
   assetName?: string;
   bookName?: string;
+  fromAccountId?: string;
+  fromAccount?: string;
+  toAccountId?: string;
+  toAccount?: string;
+  toAmount?: string;
+  toCurrency?: string;
 }
 
 export interface BillQuery {
@@ -37,7 +44,7 @@ export interface BillQuery {
   toTime?: number;
   types?: number[];
   cateId?: number;
-  assetId?: number;
+  assetId?: number | string;
   /** 备注和分类名模糊匹配。 */
   keyword?: string;
   limit: number;
@@ -65,8 +72,8 @@ export type StatDimension = "category" | "day" | "month" | "asset" | "type";
 export interface StatBucket {
   key: string;
   label: string;
-  /** expense / income / other，other 不参与收支合计。 */
-  kind: "expense" | "income" | "other";
+  /** 只有 expense / income 参与收支合计。 */
+  kind: "expense" | "income" | "transfer" | "credit_repayment" | "other";
   /** 该分桶的币种（账单原币；判断不出来时为「未标注」）。 */
   currency: string;
   totalCents: number;
@@ -79,6 +86,12 @@ export interface CurrencyTotals {
   incomeCents: number;
   count: number;
   excludedCount: number;
+  excludedByType: ExcludedByType;
+}
+
+type ExcludedByType = { transfer: number; creditRepayment: number; other: number };
+function emptyExcluded(): ExcludedByType {
+  return { transfer: 0, creditRepayment: 0, other: 0 };
 }
 
 export interface StatResult {
@@ -93,25 +106,35 @@ export interface StatResult {
   count: number;
   /** 被排除的类型（转账、报销等）的条数，避免用户以为数据少了。 */
   excludedCount: number;
+  excludedByType: ExcludedByType;
 }
 
 /**
  * 账单币种的推导顺序（越靠前越可信）：
  *   1. extra.curr.ss —— 涉外/跨币种账单自带的源币种，最权威；
  *   2. 账户（assetid）的 currency —— 普通支出/收入；
- *   3. 转出账户（fromid）的 currency —— 转账(type=2)/不计入(type=3) 没有 assetid，
- *      金额记的是转出账户的原币；
- *   4. 转入账户（targetid）的 currency —— 转出账户已删除时的兜底；
- *   5. '未标注' —— 连账户都没关联的历史账单。
+ *   3. 转账和信用还款按转出账户原币展示；缺失时不能用转入币种标注转出金额。
+ *   4. '未标注' —— 缺少可靠原币的历史账单。
  */
 const CURRENCY_ACCOUNT_JOINS = `
       LEFT JOIN assets a  ON a.id = b.asset_id
       LEFT JOIN assets fa ON fa.id = json_extract(b.raw, '$.fromid')
       LEFT JOIN assets ta ON ta.id = json_extract(b.raw, '$.targetid')`;
 
-const CURRENCY_EXPR =
-  "COALESCE(json_extract(b.raw, '$.extra.curr.ss'), json_extract(a.raw, '$.currency'), " +
-  "json_extract(fa.raw, '$.currency'), json_extract(ta.raw, '$.currency'), '未标注')";
+const IS_TRANSFER = `b.type IN (${BILL_TYPE.TRANSFER}, ${BILL_TYPE.CREDIT_REPAYMENT})`;
+const CURRENCY_EXPR = `COALESCE(NULLIF(json_extract(b.raw, '$.extra.curr.ss'), ''),
+  CASE WHEN ${IS_TRANSFER} THEN NULLIF(json_extract(fa.raw, '$.currency'), '')
+       ELSE COALESCE(NULLIF(json_extract(a.raw, '$.currency'), ''), NULLIF(json_extract(fa.raw, '$.currency'), ''), NULLIF(json_extract(ta.raw, '$.currency'), '')) END,
+  '未标注')`;
+const FROM_ID = "CAST(json_extract(b.raw, '$.fromid') AS TEXT)";
+const TO_ID = "CAST(json_extract(b.raw, '$.targetid') AS TEXT)";
+const ACCOUNT_FILTER = `((${IS_TRANSFER} AND (${FROM_ID} = ? OR ${TO_ID} = ?)) OR (NOT (${IS_TRANSFER}) AND b.asset_id = ?))`;
+const TRANSFER_COLUMNS = `
+  NULLIF(${FROM_ID}, '-1') AS from_id, NULLIF(${TO_ID}, '-1') AS to_id,
+  COALESCE(NULLIF(json_extract(b.raw, '$.fromact'), ''), fa.name) AS from_name,
+  COALESCE(NULLIF(json_extract(b.raw, '$.targetact'), ''), ta.name) AS to_name,
+  NULLIF(json_extract(b.raw, '$.extra.curr.tv'), '') AS to_amount,
+  COALESCE(NULLIF(json_extract(b.raw, '$.extra.curr.ts'), ''), NULLIF(json_extract(ta.raw, '$.currency'), '')) AS to_currency`;
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -457,7 +480,7 @@ export class Mirror {
     const sql = `
       SELECT b.id, b.book_id, b.type, b.money_cents, b.cate_id, b.asset_id, b.time,
              b.created_at, b.updated_at, b.remark, b.status,
-             ${CURRENCY_EXPR} AS currency,
+             ${CURRENCY_EXPR} AS currency, ${TRANSFER_COLUMNS},
              c.name AS cate_name, a.name AS asset_name, k.name AS book_name
       FROM bills b
       LEFT JOIN book_categories c ON c.id = b.cate_id AND c.book_id = b.book_id
@@ -509,8 +532,8 @@ export class Mirror {
       params.push(q.cateId);
     }
     if (q.assetId !== undefined) {
-      where.push("b.asset_id = ?");
-      params.push(q.assetId);
+      where.push(ACCOUNT_FILTER);
+      params.push(String(q.assetId), String(q.assetId), q.assetId);
     }
     if (q.keyword) {
       where.push("(b.remark LIKE ? OR c.name LIKE ?)");
@@ -526,7 +549,7 @@ export class Mirror {
     const sql = `
       SELECT b.id, b.book_id, b.type, b.money_cents, b.cate_id, b.asset_id, b.time,
              b.created_at, b.updated_at, b.remark, b.status,
-             ${CURRENCY_EXPR} AS currency,
+             ${CURRENCY_EXPR} AS currency, ${TRANSFER_COLUMNS},
              c.name AS cate_name, a.name AS asset_name, k.name AS book_name
       FROM bills b
       LEFT JOIN book_categories c ON c.id = b.cate_id AND c.book_id = b.book_id
@@ -581,8 +604,8 @@ export class Mirror {
       params.push(q.cateId);
     }
     if (q.assetId !== undefined) {
-      where.push("b.asset_id = ?");
-      params.push(q.assetId);
+      where.push(ACCOUNT_FILTER);
+      params.push(String(q.assetId), String(q.assetId), q.assetId);
     }
     const currencyExpr = receiptBasis ? "json_extract(rs.source, '$.receiptCurrency')" : CURRENCY_EXPR;
     if (q.currency !== undefined) {
@@ -646,13 +669,14 @@ export class Mirror {
     let incomeCents = 0;
     let count = 0;
     let excludedCount = 0;
+    const excludedByType = emptyExcluded();
 
     for (const r of rows) {
       const kind = kindOf(Number(r.t));
       const totalCents = Math.abs(Number(r.total));
       const n = Number(r.n);
       const cur = String(r.cur ?? "未标注");
-      const bucket = (totalsByCurrency[cur] ??= { expenseCents: 0, incomeCents: 0, count: 0, excludedCount: 0 });
+      const bucket = (totalsByCurrency[cur] ??= { expenseCents: 0, incomeCents: 0, count: 0, excludedCount: 0, excludedByType: emptyExcluded() });
 
       if (kind === "expense") {
         expenseCents += totalCents;
@@ -662,10 +686,16 @@ export class Mirror {
         bucket.incomeCents += totalCents;
       } else {
         excludedCount += n;
+        bucket.excludedCount += n;
+        const reason = kind === "credit_repayment" ? "creditRepayment" : kind;
+        excludedByType[reason] += n;
+        bucket.excludedByType[reason] += n;
       }
       count += n;
       bucket.count += n;
-      if (kind === "other") bucket.excludedCount += n;
+      // 非 type 维度的分桶只展示收支，避免转账/还款/其他流水产生虚假的“未分类”或“未关联账户”桶；
+      // 被排除流水已在 excludedCount / excludedByType 中统计，查看全量类型用 dimension="type"。
+      if (dimension !== "type" && kind !== "expense" && kind !== "income") continue;
 
       buckets.push({
         key: String(r.k),
@@ -686,6 +716,7 @@ export class Mirror {
       incomeCents,
       count,
       excludedCount,
+      excludedByType,
     };
   }
 
@@ -856,18 +887,30 @@ export class Mirror {
   }
 }
 
-function kindOf(t: number): "expense" | "income" | "other" {
+function kindOf(t: number): StatBucket["kind"] {
   if (t === 0) return "expense";
   if (t === 1) return "income";
+  if (t === BILL_TYPE.TRANSFER) return "transfer";
+  if (t === BILL_TYPE.CREDIT_REPAYMENT) return "credit_repayment";
   return "other";
 }
 
 function mapBillRow(r: Record<string, unknown>): BillRow {
+  const type = Number(r["type"]);
+  const transfer = type === BILL_TYPE.TRANSFER || type === BILL_TYPE.CREDIT_REPAYMENT;
   return {
     id: String(r["id"]),
     bookId: String(r["book_id"]),
     currency: String(r["currency"] ?? "未标注"),
-    type: Number(r["type"]),
+    type,
+    ...(transfer && {
+      fromAccountId: positiveId(r.from_id),
+      toAccountId: positiveId(r.to_id),
+      fromAccount: r.from_name == null ? undefined : String(r.from_name),
+      toAccount: r.to_name == null ? undefined : String(r.to_name),
+      toAmount: r.to_amount == null ? undefined : String(r.to_amount),
+      toCurrency: r.to_currency == null ? undefined : String(r.to_currency),
+    }),
     moneyCents: Number(r["money_cents"]),
     cateId: Number(r["cate_id"]),
     assetId: Number(r["asset_id"]),
@@ -880,6 +923,12 @@ function mapBillRow(r: Record<string, unknown>): BillRow {
     ...(r["asset_name"] === null || r["asset_name"] === undefined ? {} : { assetName: String(r["asset_name"]) }),
     ...(r["book_name"] === null || r["book_name"] === undefined ? {} : { bookName: String(r["book_name"]) }),
   };
+}
+
+function positiveId(v: unknown): string | undefined {
+  if (v == null) return undefined;
+  const s = String(v);
+  return /^\d+$/.test(s) ? s : undefined;
 }
 
 function mapWriteLog(r: Record<string, unknown>): WriteLogRow {

@@ -181,12 +181,16 @@ export const BILL_TYPE = {
   EXPENSE: 0,
   INCOME: 1,
   TRANSFER: 2,
-  NOT_COUNTED: 3,
+  CREDIT_REPAYMENT: 3,
   REIMBURSE_EXPENSE: 5,
   DEBT_INTEREST_IN: 10,
   LOAN_INTEREST_OUT: 11,
   REFUND: 20,
 } as const;
+
+export function isCreditAccount(type: number | undefined): boolean | null {
+  return type === undefined ? null : type === 2;
+}
 
 export const BILL_STATUS = {
   DELETED: 0,

@@ -155,12 +155,12 @@ describe("写路径（M1）", () => {
     assert.equal(curr["tv"], 2372);
   });
 
-  it("不计入收支的转账走 type=3", async () => {
+  it("转入信用账户的还款走账单 type=3", async () => {
     await write.addTransfer({
       amount: 500, targetAmount: 11858,
       fromAccount: "支付宝",
       toAccount: "招商银行",
-      notCounted: true,
+      type: "credit_repayment",
     });
     assert.equal(port.billSyncCalls[0]!.bills![0]!["type"], 3);
   });

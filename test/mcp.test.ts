@@ -310,6 +310,144 @@ describe("MCP 层（内存传输）", () => {
     assert.equal(transfer.bill.toCurrency, "JPY");
     assert.equal(port.rawBillSyncCalls.length, 2);
   });
+  it("信用账户按资产大类识别，信用还款在推送前检查目标账户", async () => {
+    await catalog();
+    const { accounts } = await success("search_accounts");
+    const creditFlag = (id: string) => accounts.find((a: {accountId: string}) => a.accountId === id).isCreditAccount;
+    assert.equal(creditFlag("3001"), true);
+    assert.equal(creditFlag("3000"), false);
+    assert.equal(creditFlag(account), null);
+    const args = { fromAccountId: "3001", fromAmount: "100", type: "credit_repayment" };
+    await rejected("create_transfer", { ...args, toAccountId: "3000", toAmount: "5" }, "invalid-account", /信用账户/);
+    await rejected("create_transfer", { ...args, toAccountId: account }, "unknown-account", /信用账户/);
+    await rejected("create_transfer", { ...args, toAccountId: "3001", notCounted: true }, "removed");
+    await rejected("create_transfer", { fromAccountId: "3000", toAccountId: "3001", fromAmount: "10", toAmount: "200", type: "not_counted" }, "old-enum");
+    assert.equal(port.rawBillSyncCalls.length, 0);
+  });
+
+  it("两端查询普通转账与还款，分币种排除计数且不产生虚假的账户收支", async () => {
+    await catalog();
+    const args = { fromAccountId: "3000", toAccountId: "3001", fromAmount: "25.50", toAmount: "500",
+      occurredAt: "2026-12-01T12:00:00+09:00" };
+    const transfer = await success("create_transfer", args, "ordinary");
+    const repayment = await success("create_transfer", { ...args, type: "credit_repayment" }, "repayment");
+    assert.equal(repayment.bill.type, "credit_repayment");
+    assert.equal((await success("create_transfer", { ...args, type: "transfer" }, "ordinary")).replayed, true);
+    await rejected("create_transfer", { ...args, type: "credit_repayment" }, "ordinary", /requestId 已用于不同/);
+    assert.deepEqual(port.billSyncCalls.map(call => call.bills?.[0]?.type), [2, 3]);
+    const range = { from: "2026-12-01", to: "2026-12-01" };
+    for (const accountId of ["3000", "3001"]) {
+      const both = await success("list_bills", { ...range, accountId, types: ["transfer", "credit_repayment"] });
+      assert.deepEqual(both.bills.map((b: { billId: string }) => b.billId).sort(), [transfer.billId, repayment.billId].sort());
+      for (const b of both.bills) {
+        assert.equal(b.fromAccountId, "3000");
+        assert.equal(b.fromAccount, "支付宝");
+        assert.equal(b.toAccountId, "3001");
+        assert.equal(b.toAccount, "招商银行");
+        assert.equal(b.amount, "25.5");
+        assert.equal(b.currency, "CNY");
+        assert.equal(b.toAmount, "500");
+        assert.equal(b.toCurrency, "JPY");
+      }
+    }
+    assert.equal((await success("list_bills", { ...range, accountId: account })).bills.length, 0);
+    for (const [type, billId] of [["transfer", transfer.billId], ["credit_repayment", repayment.billId]]) {
+      const { bills } = await success("list_bills", { ...range, types: [type] });
+      assert.equal(bills.length, 1);
+      assert.equal(bills[0].billId, billId);
+    }
+    const byAccount = await success("get_stats", { ...range, dimension: "asset" });
+    assert.equal(byAccount.count, 2);
+    assert.equal(byAccount.excludedCount, 2);
+    assert.deepEqual(byAccount.excludedByType, { transfer: 1, creditRepayment: 1, other: 0 });
+    assert.deepEqual(byAccount.totalsByCurrency, { CNY: { count: 2, income: "0", expense: "0", excludedCount: 2,
+      excludedByType: byAccount.excludedByType } });
+    assert.deepEqual(byAccount.buckets, []);
+    const byType = await success("get_stats", { ...range, dimension: "type" });
+    assert.deepEqual(byType.buckets.map((b: {label: string}) => b.label).sort(), ["普通转账", "信用还款"].sort());
+    for (const dim of ["category", "day", "month", "asset"] as const) {
+      assert.deepEqual((await success("get_stats", { ...range, dimension: dim })).buckets, []);
+    }
+    assert.equal((await success("get_stats", { ...range, basis: "receipt" })).excludedCount, 0);
+  });
+
+  it("get_stats 支持按 accountId 筛选，非 type 维度不混入非收支桶，type 维度统一中文标签", async () => {
+    await catalog();
+    await success("create_bill", {
+      type: "expense", accountId: "3000", categoryId: "1001", amount: "50", occurredAt: "2026-12-02T12:00:00+09:00",
+    }, "stat-exp-3000");
+    await success("create_bill", {
+      type: "income", accountId: "3001", categoryId: "2000", amount: "1000", occurredAt: "2026-12-02T13:00:00+09:00",
+    }, "stat-inc-3001");
+    await success("create_transfer", {
+      fromAccountId: "3000", toAccountId: "3001", fromAmount: "20", toAmount: "400", occurredAt: "2026-12-02T14:00:00+09:00",
+    }, "stat-tr");
+    // 注入一条未关联账户的退款（other）记录，验证非 type 维度均不会产生虚假桶
+    service.mirror.upsertBills([{
+      id: "1730000000000000097", bookId: "-1", type: 20, moneyCents: 1500, cateId: -1, assetId: -1,
+      time: Date.parse("2026-12-02T15:00:00+09:00") / 1000, remark: "退款测试", status: 1, raw: { type: 20, money: 15 },
+    }]);
+
+    const range = { from: "2026-12-02", to: "2026-12-02" };
+    for (const dim of ["category", "asset", "day", "month"] as const) {
+      const s = await success("get_stats", { ...range, dimension: dim });
+      assert.equal(s.excludedCount, 2);
+      assert.deepEqual(s.excludedByType, { transfer: 1, creditRepayment: 0, other: 1 });
+      assert.equal(s.buckets.every((b: { kind: string }) => b.kind === "expense" || b.kind === "income"), true, dim);
+    }
+
+    const byType = await success("get_stats", { ...range, dimension: "type" });
+    assert.deepEqual(
+      byType.buckets.map((b: { key: string; label: string }) => `${b.key}:${b.label}`).sort(),
+      ["expense:支出", "income:收入", "refund:退款", "transfer:普通转账"],
+    );
+
+    const card3000 = await success("get_stats", { ...range, accountId: "3000" });
+    assert.equal(card3000.totalsByCurrency.CNY.expense, "50");
+    assert.equal(card3000.totalsByCurrency.CNY.income, "0");
+    assert.equal(card3000.excludedByType.transfer, 1);
+    assert.equal(card3000.buckets.length, 1);
+
+    const card3001 = await success("get_stats", { ...range, accountId: "3001" });
+    assert.equal(card3001.totalsByCurrency.JPY.income, "1000");
+    assert.equal(card3001.totalsByCurrency.CNY.excludedByType.transfer, 1);
+    assert.equal(card3001.buckets.length, 1);
+  });
+
+  it("删除转账与信用还款保留两端账户摘要，脏转账 ID 不破坏列表输出校验", async () => {
+    await catalog();
+    const repayment = await success("create_transfer", {
+      fromAccountId: "3000", toAccountId: "3001", fromAmount: "25.50", toAmount: "500", type: "credit_repayment",
+    }, "del-repay-add");
+    const sameCur = await success("create_transfer", {
+      fromAccountId: "3001", toAccountId: account, fromAmount: "100",
+    }, "del-same-add");
+
+    const delRepay = await success("delete_bill", { billId: repayment.billId }, "del-repay");
+    assert.equal(delRepay.bill.type, "credit_repayment");
+    assert.equal(delRepay.bill.fromAccountId, "3000");
+    assert.equal(delRepay.bill.fromAccount, "支付宝");
+    assert.equal(delRepay.bill.toAccountId, "3001");
+    assert.equal(delRepay.bill.toAccount, "招商银行");
+    assert.equal(delRepay.bill.toAmount, "500");
+    assert.equal(delRepay.bill.toCurrency, "JPY");
+
+    const delSame = await success("delete_bill", { billId: sameCur.billId }, "del-same");
+    assert.equal(delSame.bill.type, "transfer");
+    assert.equal(delSame.bill.fromAccount, "招商银行");
+    assert.equal(delSame.bill.toAccount, "SampleCard (0000)");
+    assert.equal(delSame.bill.toAmount, undefined);
+    assert.doesNotMatch(delSame.summary, /undefined/);
+
+    service.mirror.upsertBills([{
+      id: "1730000000000000098", bookId: "-1", type: 2, moneyCents: 1000, cateId: -1, assetId: -1,
+      time: 1796000000, remark: "脏数据转账", status: 1, raw: { fromid: "", targetid: -2 },
+    }]);
+    const dirty = (await success("list_bills", { types: ["transfer"], keyword: "脏数据转账" })).bills[0];
+    assert.equal(dirty.fromAccountId, undefined);
+    assert.equal(dirty.toAccountId, undefined);
+  });
+
   it("五个写工具均支持参数兜底和双入口同键重放，缺键和冲突均零推送", async () => {
     await catalog();
     const manual = { type: "expense", accountId: account, categoryId: "777", amount: "816" };
