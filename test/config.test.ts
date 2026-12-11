@@ -76,4 +76,31 @@ describe("地区 / 线路配置", () => {
     process.env["QIANJI_BASE_URL"] = "https://example.invalid/";
     assert.deepEqual(loadPartialConfig().baseUrls, ["https://example.invalid"]);
   });
+
+  it("QIANJI_PWD_HASH 必填且须为 32 位十六进制 MD5（自动转小写）", () => {
+    const keys = ["QIANJI_EMAIL", "QIANJI_PWD_HASH"] as const;
+    const original = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+    try {
+      process.env["QIANJI_EMAIL"] = "fixture@example.invalid";
+      delete process.env["QIANJI_PWD_HASH"];
+      assert.throws(
+        () => loadConfig(),
+        (e: unknown) => e instanceof QianjiError && e.kind === "config" && /QIANJI_PWD_HASH/.test(e.message),
+      );
+
+      process.env["QIANJI_PWD_HASH"] = "not-a-md5-hash";
+      assert.throws(
+        () => loadConfig(),
+        (e: unknown) => e instanceof QianjiError && e.kind === "config" && /32 位十六进制 MD5/.test(e.message),
+      );
+
+      process.env["QIANJI_PWD_HASH"] = "E10ADC3949BA59ABBE56E057F20F883E";
+      assert.equal(loadConfig().pwdHash, "e10adc3949ba59abbe56e057f20f883e");
+    } finally {
+      for (const k of keys) {
+        if (original[k] === undefined) delete process.env[k];
+        else process.env[k] = original[k];
+      }
+    }
+  });
 });

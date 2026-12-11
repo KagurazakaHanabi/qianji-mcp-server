@@ -15,7 +15,7 @@ import {
   type LineName,
   type Region,
 } from "./core/protocol.js";
-import { hashPassword, isMd5Hash } from "./core/sign.js";
+import { isMd5Hash } from "./core/sign.js";
 import { isValidTimeZone } from "./core/localtime.js";
 
 export interface Config {
@@ -125,7 +125,6 @@ function resolveBaseUrls(region: Region, line: LineName, explicit: string | unde
 export function loadConfig(): Config {
   const email = env("QIANJI_EMAIL");
   const pwdHashRaw = env("QIANJI_PWD_HASH");
-  const password = env("QIANJI_PASSWORD");
 
   if (!email) {
     throw new QianjiError({
@@ -135,24 +134,19 @@ export function loadConfig(): Config {
     });
   }
 
-  let pwdHash: string;
-  if (pwdHashRaw) {
-    if (!isMd5Hash(pwdHashRaw.toLowerCase())) {
-      throw new QianjiError({
-        kind: "config",
-        message: "QIANJI_PWD_HASH 必须是 32 位十六进制 MD5，不是明文密码",
-        hint: "node -e \"console.log(require('node:crypto').createHash('md5').update('你的密码').digest('hex'))\"",
-      });
-    }
-    pwdHash = pwdHashRaw.toLowerCase();
-  } else if (password) {
-    // 明文密码只在内存里转一次 MD5，不落盘、不日志。
-    pwdHash = hashFn(password);
-  } else {
+  if (!pwdHashRaw) {
     throw new QianjiError({
       kind: "config",
-      message: "缺少凭证：设置 QIANJI_PWD_HASH（推荐）或 QIANJI_PASSWORD",
-      hint: "推荐用 pwd_hash，这样配置文件里不会出现明文密码。",
+      message: "缺少环境变量 QIANJI_PWD_HASH",
+      hint: "请设置密码的 32 位小写 MD5，参考 .env.example。",
+    });
+  }
+  const pwdHash = pwdHashRaw.toLowerCase();
+  if (!isMd5Hash(pwdHash)) {
+    throw new QianjiError({
+      kind: "config",
+      message: "QIANJI_PWD_HASH 必须是 32 位十六进制 MD5，不是明文密码",
+      hint: "node -e \"console.log(require('node:crypto').createHash('md5').update(process.argv[1]).digest('hex'))\" '你的密码'",
     });
   }
 
@@ -209,10 +203,6 @@ function defaultDbPath(): string {
   } catch {
     return join(homedir(), ".qianji-mcp-server", "qianji.db");
   }
-}
-
-function hashFn(s: string): string {
-  return hashPassword(s);
 }
 
 /** 只要「能跑」的配置（不要求凭证），用于 status/probe 之类只读诊断。 */

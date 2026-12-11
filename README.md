@@ -35,9 +35,9 @@ npm run build
 
 > 本项目没有任何必须执行的安装脚本，附加 `--ignore-scripts` 可兼容受限环境。
 
-### 3. 生成密码哈希（推荐）
+### 3. 生成密码哈希
 
-钱迹登录接口接收密码的 **32 位小写裸 MD5**。建议在配置中填写 `QIANJI_PWD_HASH`，避免配置文件出现明文密码：
+钱迹登录接口接收密码的 **32 位小写裸 MD5**。在配置中填写 `QIANJI_PWD_HASH`，避免配置文件出现明文密码：
 
 ```bash
 # macOS / Linux
@@ -163,26 +163,25 @@ printf '%s' '你的密码' | md5sum
 
 完整模板见 [.env.example](./.env.example)。
 
-| 变量 | 必填 | 默认值 | 说明 |
-| --- | --- | --- | --- |
-| `QIANJI_EMAIL` | 是 | - | 钱迹登录邮箱或手机号 |
-| `QIANJI_PWD_HASH` | 是* | - | 密码的 32 位小写裸 MD5（推荐，优先于明文密码） |
-| `QIANJI_PASSWORD` | 是* | - | 明文密码（启动时在内存中转为 MD5，不落盘） |
-| `QIANJI_DB` | 否 | `./data/qianji.db` | 本地 SQLite 镜像路径（不同账号须使用独立文件） |
-| `QIANJI_TOOL_PROFILE` | 否 | `full` | `full`（15 个工具）或 `daily`（13 个日常工具，隐藏 probe/sync） |
-| `QIANJI_BOOK_ID` | 否 | `-1` | 新增和转账默认使用的账本 ID（数字字符串，`-1` 为默认账本） |
-| `QIANJI_REGION` | 否 | `cn` | 地区：`cn` / `overseas` |
-| `QIANJI_LINE` | 否 | 跟随地区 | 线路：`client-api` / `client-qianji` / `client-qianjiga` |
-| `QIANJI_LINE_FALLBACK` | 否 | `1` | 读请求连不上时自动换同地区备用线，`0` 关闭 |
-| `QIANJI_BASE_URL` | 否 | - | 显式指定上游地址，设置后跳过地区与线路推导 |
-| `QIANJI_TZ` | 否 | 系统时区 | 覆盖账务时区（IANA 时区名，如 `Asia/Shanghai`、`Asia/Tokyo`） |
-| `QIANJI_REMARK_STYLE` | 否 | `./data/remark-style.json` | 备注风格 JSON 路径（文件存在才生效） |
-| `QIANJI_CLIENT_PROFILE` | 否 | `fltwin` | 客户端画像：`fltwin`（默认）/ `4.3.7` / `4.5.1b3` |
-| `QIANJI_TIMEOUT_MS` | 否 | `30000` | 单次上游请求超时（毫秒） |
-| `QIANJI_DEVNAME` | 否 | `qianji-mcp-server` | 上游设备名，会显示在钱迹「登录设备」列表中 |
-| `QIANJI_TRACE_FILE` | 否 | - | 可选：将上游请求元数据写入 JSONL 排障（不含密码与 token） |
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `QIANJI_EMAIL`* | - | 钱迹登录邮箱或手机号 |
+| `QIANJI_PWD_HASH`* | - | 密码的 32 位小写裸 MD5 |
+| `QIANJI_DB` | `./data/qianji.db` | 本地 SQLite 镜像路径（不同账号须使用独立文件） |
+| `QIANJI_TOOL_PROFILE` | `full` | `full`（15 个工具）或 `daily`（13 个日常工具，隐藏 probe/sync） |
+| `QIANJI_BOOK_ID` | `-1` | 新增和转账默认使用的账本 ID（数字字符串，`-1` 为默认账本） |
+| `QIANJI_REGION` | `cn` | 地区：`cn` / `overseas` |
+| `QIANJI_LINE` | 跟随地区 | 线路：`client-api` / `client-qianji` / `client-qianjiga` |
+| `QIANJI_LINE_FALLBACK` | `1` | 读请求连不上时自动换同地区备用线，`0` 关闭 |
+| `QIANJI_BASE_URL` | - | 显式指定上游地址，设置后跳过地区与线路推导 |
+| `QIANJI_TZ` | 系统时区 | 覆盖账务时区（IANA 时区名，如 `Asia/Shanghai`、`Asia/Tokyo`） |
+| `QIANJI_REMARK_STYLE` | `./data/remark-style.json` | 备注风格 JSON 路径（文件存在才生效） |
+| `QIANJI_CLIENT_PROFILE` | `fltwin` | 客户端画像：`fltwin`（默认）/ `4.3.7` / `4.5.1b3` |
+| `QIANJI_TIMEOUT_MS` | `30000` | 单次上游请求超时（毫秒） |
+| `QIANJI_DEVNAME` | `qianji-mcp-server` | 上游设备名，会显示在钱迹「登录设备」列表中 |
+| `QIANJI_TRACE_FILE` | - | 可选：将上游请求元数据写入 JSONL 排障（不含密码与 token） |
 
-`*` `QIANJI_PWD_HASH` 与 `QIANJI_PASSWORD` 二选一。
+`*` 必填。
 
 ---
 
@@ -207,7 +206,7 @@ npm run probe
 - `ok: false` 且提示签名错误（`400404`）：上游签名或客户端画像可能已过期。
 - `ok: false` 且提示超时/网络错误：检查本机网络或切换 `QIANJI_REGION` / `QIANJI_LINE`。
 
-开发测试与维护规范请参阅 [AGENT.md](./AGENT.md)。
+开发测试与维护规范请参阅 [AGENTS.md](./AGENTS.md)。
 
 ---
 

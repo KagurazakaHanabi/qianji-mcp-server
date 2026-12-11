@@ -1,4 +1,4 @@
-# AGENT.md
+# AGENTS.md
 
 本文件面向维护和修改本仓库的 AI 编码助手与开发者，说明架构边界、不可破坏的工程不变量、测试规范与排障路径。面向最终用户的安装和使用文档见 [README.md](./README.md)。
 
@@ -115,7 +115,7 @@ QIANJI_VERIFY_LIVE=1 npm run verify:m1     # 真账号写路径自测（先完�
 ```
 
 ### 测试架构与重要注意事项
-- **全离线测试**：11 个测试文件（148 个用例）通过 `test/fixtures/*.json`、`test/support/fixture-port.ts`（`FixturePort`）和 MCP `InMemoryTransport` 覆盖全链路，禁止在单测中发起真实外网请求。
+- **全离线测试**：11 个测试文件（149 个用例）通过 `test/fixtures/*.json`、`test/support/fixture-port.ts`（`FixturePort`）和 MCP `InMemoryTransport` 覆盖全链路，禁止在单测中发起真实外网请求。
 - **进程内运行器**：`npm test` 通过 `scripts/run-tests.mjs` 在**同一 Node 进程**内按顺序 `import()` 编译后的 `.build/test/*.test.js`（避免受限 Windows 沙箱中 `node --test` 派生子进程触发 `spawn EPERM`）。
 - **编写新测试的强制规则**：因为所有测试文件共享同一进程，**每个测试文件的 `beforeEach` / `afterEach` 必须包裹在 `describe(...)` 块内**，严禁写顶层钩子，否则会污染其他测试文件；修改 `process.env`（如 `TZ`、`QIANJI_TZ`、`QIANJI_*`）或 `globalThis.fetch` 后必须在 `afterEach`/`finally` 中还原。
 
